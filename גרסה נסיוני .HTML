@@ -1,0 +1,509 @@
+<script type="module">
+/* --- Firebase --- */
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import {
+    getFirestore,
+    collection,
+    doc,
+    getDoc,
+    getDocs,
+    addDoc,
+    setDoc,
+    deleteDoc,
+    onSnapshot,
+    query,
+    where,
+    orderBy
+} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+const firebaseConfig = {
+    apiKey: "AIzaSyD-xc8SaLkvxvJrs6Lhfle4yTt8b7e0OaU",
+    authDomain: "mishimi.firebaseapp.com",
+    projectId: "mishimi",
+    storageBucket: "mishimi.firebasestorage.app",
+    messagingSenderId: "76333234136",
+    appId: "1:76333234136:web:e8c605dee0705b25b4a4ad",
+    measurementId: "G-W3E1YF7BT7"
+};
+
+const appFB = initializeApp(firebaseConfig);
+const db = getFirestore(appFB);
+
+/* --- משתמשים (כמו שהיה) --- */
+const users = [
+    { username: 'מנהל', password: 'מנהל2024', role: 'admin', branch: null },
+    { username: 'האמוראים', password: 'האמוראים2024', role: 'branch', branch: 'האמוראים' },
+    { username: 'לב הרמה', password: 'לבהרמה2024', role: 'branch', branch: 'לב הרמה' },
+    { username: 'אשדוד', password: 'אשדוד2024', role: 'branch', branch: 'אשדוד' },
+    { username: 'ביתר', password: 'ביתר2024', role: 'branch', branch: 'ביתר' },
+    { username: 'חיפה', password: 'חיפה2024', role: 'branch', branch: 'חיפה' },
+    { username: 'מחסן', password: 'מחסן2024', role: 'branch', branch: 'מחסן' },
+    { username: 'משרדים', password: 'משרדים2024', role: 'branch', branch: 'משרדים' },
+    { username: 'הרב לנדאו', password: 'הרבלנדאו2024', role: 'branch', branch: 'הרב לנדאו' },
+    { username: 'חזון איש', password: 'חזוןאיש2024', role: 'branch', branch: 'חזון איש' },
+    { username: 'רבי עקיבא', password: 'רביעקיבא2024', role: 'branch', branch: 'רבי עקיבא' }
+];
+
+const branches = [
+    'האמוראים','לב הרמה','אשדוד','ביתר','חיפה','מחסן','משרדים','הרב לנדאו','חזון איש','רבי עקיבא'
+];
+
+let currentUser = null;
+let tasks = [];
+let deletedTasks = [];
+let notifications = [];
+let currentDetailTaskId = null;
+
+/* --- התחברות --- */
+window.login = function () {
+    const u = loginUser.value.trim();
+    const p = loginPass.value.trim();
+
+    const user = users.find(x => x.username === u && x.password === p);
+
+    if (!user) {
+        loginError.textContent = 'שם משתמש או סיסמה שגויים';
+        return;
+    }
+
+    if (rememberMe.checked) {
+        localStorage.setItem('mishimi_logged_user', JSON.stringify(user));
+        sessionStorage.removeItem('mishimi_logged_user');
+    } else {
+        sessionStorage.setItem('mishimi_logged_user', JSON.stringify(user));
+        localStorage.removeItem('mishimi_logged_user');
+    }
+
+    currentUser = user;
+    showApp();
+};
+
+/* --- הצגת אפליקציה --- */
+function showApp() {
+    loginCard.style.display = 'none';
+    app.style.display = 'block';
+
+    currentUserLabel.textContent = currentUser.username;
+    currentRoleLabel.textContent = currentUser.role === 'admin' ? ' (מנהל)' : ' (סניף)';
+
+    initBranchSelect();
+
+    if (currentUser.role === 'admin') {
+        adminFilters.style.display = 'block';
+
+        branchFilter.innerHTML = '<option value="">כל הסניפים</option>';
+        branches.forEach(b => {
+            const opt = document.createElement('option');
+            opt.value = b;
+            opt.textContent = b;
+            branchFilter.appendChild(opt);
+        });
+    }
+
+    subscribeTasksRealtime();
+    loadDeletedTasks();
+    loadNotifications();
+}
+
+/* --- התנתקות --- */
+window.logout = function () {
+    localStorage.removeItem('mishimi_logged_user');
+    sessionStorage.removeItem('mishimi_logged_user');
+    location.reload();
+};
+
+/* --- Firestore helpers --- */
+const tasksCol = collection(db, "tasks");
+const deletedCol = collection(db, "deletedTasks");
+const notificationsCol = collection(db, "notifications");
+
+/* --- טעינת משימות בזמן אמת --- */
+function subscribeTasksRealtime() {
+    let qRef;
+
+    if (currentUser.role === 'branch') {
+        qRef = query(tasksCol, where("branch", "==", currentUser.branch), orderBy("created", "desc"));
+    } else {
+        qRef = query(tasksCol, orderBy("created", "desc"));
+    }
+
+    onSnapshot(qRef, snap => {
+        tasks = snap.docs.map(d => d.data());
+        renderTasks();
+    });
+}
+
+/* --- סל מחזור / התראות (טעינה חד פעמית) --- */
+async function loadDeletedTasks() {
+    const snap = await getDocs(deletedCol);
+    deletedTasks = snap.docs.map(d => d.data());
+}
+
+async function loadNotifications() {
+    let qRef;
+    if (currentUser.role === 'branch') {
+        qRef = query(notificationsCol, where("branch", "==", currentUser.branch), orderBy("time", "desc"));
+    } else {
+        qRef = query(notificationsCol, orderBy("time", "desc"));
+    }
+    const snap = await getDocs(qRef);
+    notifications = snap.docs.map(d => d.data());
+    renderNotifications();
+}
+
+/* --- הוספת משימה --- */
+function initBranchSelect() {
+    taskBranch.innerHTML = '';
+
+    if (currentUser.role === 'admin') {
+        branches.forEach(b => {
+            const opt = document.createElement('option');
+            opt.value = b;
+            opt.textContent = b;
+            taskBranch.appendChild(opt);
+        });
+    } else {
+        const opt = document.createElement('option');
+        opt.value = currentUser.branch;
+        opt.textContent = currentUser.branch;
+        taskBranch.appendChild(opt);
+    }
+}
+
+window.addTask = async function () {
+    const title = taskTitle.value.trim();
+    const desc = taskDesc.value.trim();
+    const branch = taskBranch.value;
+
+    if (!title || !desc) return;
+
+    const now = new Date().toLocaleString('he-IL');
+    const id = Date.now();
+
+    const task = {
+        id,
+        title,
+        desc,
+        branch,
+        status: 'new',
+        created: now,
+        updated: now,
+        managerReply: '',
+        managerNote: '',
+        hasNewReply: false
+    };
+
+    await setDoc(doc(db, "tasks", String(id)), task);
+
+    taskTitle.value = '';
+    taskDesc.value = '';
+
+    switchTab('tasks');
+};
+
+/* --- הצגת משימות --- */
+function renderTasks() {
+    let visible = tasks.slice();
+
+    if (currentUser.role === 'admin') {
+        const bf = branchFilter.value;
+        if (bf) visible = visible.filter(t => t.branch === bf);
+
+        const sf = statusFilter.value;
+        if (sf) visible = visible.filter(t => t.status === sf);
+    }
+
+    const q = searchInput?.value?.trim() || "";
+    if (q) {
+        visible = visible.filter(t =>
+            t.title.includes(q) ||
+            t.desc.includes(q) ||
+            t.branch.includes(q)
+        );
+    }
+
+    tasksTable.innerHTML = '';
+
+    visible.forEach(t => {
+        const tr = document.createElement('tr');
+        tr.onclick = () => openTaskDetail(t.id);
+
+        if (t.hasNewReply) tr.classList.add("row-has-reply");
+
+        tr.innerHTML = `
+            <td>${t.branch}</td>
+            <td>
+                ${t.title}
+                ${t.hasNewReply ? '<span style="color:#d32f2f; font-weight:bold;"> — תשובה ממתינה</span>' : ''}
+            </td>
+            <td>${t.desc}</td>
+            <td class="status-${t.status}">${statusLabel(t.status)}</td>
+            <td>${t.created}</td>
+            <td>${t.updated}</td>
+            <td>${t.hasNewReply ? "📩" : ""}</td>
+        `;
+
+        tasksTable.appendChild(tr);
+    });
+}
+
+function statusLabel(s) {
+    return {
+        new: 'חדש',
+        progress: 'בטיפול',
+        wait: 'ממתין',
+        done: 'הושלם'
+    }[s];
+}
+
+/* --- כרטיס משימה --- */
+function findTaskById(id) {
+    return tasks.find(x => x.id === id);
+}
+
+window.openTaskDetail = function (id) {
+    const t = findTaskById(id);
+    if (!t) return;
+
+    currentDetailTaskId = id;
+
+    taskDetailTitle.textContent = t.title;
+    taskDetailDesc.value = t.desc;
+    taskDetailStatus.value = t.status;
+    taskDetailBranchTag.textContent = t.branch;
+    taskDetailCreated.textContent = t.created;
+    taskDetailUpdated.textContent = t.updated;
+
+    taskDetailManagerReply.value = t.managerReply;
+    taskDetailManagerNote.value = t.managerNote;
+
+    taskDetailReplyNotice.style.display = t.hasNewReply ? 'block' : 'none';
+
+    managerReplyBlock.style.display = 'block';
+    managerNoteBlock.style.display = currentUser.role === 'admin' ? 'block' : 'none';
+
+    if (currentUser.role === 'branch' && t.hasNewReply) {
+        t.hasNewReply = false;
+        setDoc(doc(db, "tasks", String(t.id)), t);
+    }
+
+    taskDetailStrip.style.background = {
+        new: '#1565c0',
+        progress: '#ef6c00',
+        wait: '#6a1b9a',
+        done: '#2e7d32'
+    }[t.status];
+
+    deleteBtn.style.display = currentUser.role === 'admin' ? 'inline-block' : 'none';
+
+    taskDetailCard.style.display = 'block';
+};
+
+window.closeTaskDetail = function () {
+    taskDetailCard.style.display = 'none';
+};
+
+/* --- שמירת משימה --- */
+window.saveTaskDetail = async function () {
+    const t = findTaskById(currentDetailTaskId);
+    if (!t) return;
+
+    const oldReply = t.managerReply;
+
+    t.status = taskDetailStatus.value;
+    t.managerReply = taskDetailManagerReply.value;
+    t.managerNote = taskDetailManagerNote.value;
+    t.updated = new Date().toLocaleString('he-IL');
+
+    if (currentUser.role === 'admin' && t.managerReply !== oldReply) {
+        t.hasNewReply = true;
+
+        const notif = {
+            id: Date.now(),
+            branch: t.branch,
+            text: `המנהל עדכן תשובה במשימה "${t.title}"`,
+            time: new Date().toLocaleString('he-IL')
+        };
+        await addDoc(notificationsCol, notif);
+    }
+
+    await setDoc(doc(db, "tasks", String(t.id)), t);
+    taskDetailCard.style.display = 'none';
+};
+
+/* --- מחיקת משימה --- */
+window.deleteTask = async function () {
+    if (!confirm('למחוק את המשימה?')) return;
+
+    const t = findTaskById(currentDetailTaskId);
+    if (!t) return;
+
+    const deleted = {
+        ...t,
+        deletedAt: new Date().toLocaleString('he-IL')
+    };
+    await addDoc(deletedCol, deleted);
+    await deleteDoc(doc(db, "tasks", String(t.id)));
+
+    taskDetailCard.style.display = 'none';
+};
+
+/* --- התראות --- */
+function renderNotifications() {
+    notificationsList.innerHTML = '';
+
+    notifications.forEach(n => {
+        const div = document.createElement('div');
+        div.className = 'notification-item';
+        div.innerHTML = `
+            <strong>${n.text}</strong><br>
+            <span class="notification-time">${n.time}</span>
+        `;
+        notificationsList.appendChild(div);
+    });
+}
+
+window.clearNotifications = async function () {
+    // מוחק רק התראות של המשתמש הנוכחי
+    let qRef;
+    if (currentUser.role === 'branch') {
+        qRef = query(notificationsCol, where("branch", "==", currentUser.branch));
+    } else {
+        qRef = notificationsCol;
+    }
+    const snap = await getDocs(qRef);
+    const batchDeletes = snap.docs.map(d => deleteDoc(d.ref));
+    await Promise.all(batchDeletes);
+    notifications = [];
+    renderNotifications();
+};
+
+/* --- דוח סיכום --- */
+window.openSummaryModal = function () {
+    summaryBackdrop.style.display = 'flex';
+    buildSummary();
+};
+
+window.closeSummaryModal = function () {
+    summaryBackdrop.style.display = 'none';
+};
+
+async function buildSummary() {
+    const from = summaryFromDate.value ? new Date(summaryFromDate.value) : null;
+    const to = summaryToDate.value ? new Date(summaryToDate.value) : null;
+
+    let snap = await getDocs(tasksCol);
+    let allTasks = snap.docs.map(d => d.data());
+
+    if (from) allTasks = allTasks.filter(t => new Date(t.created) >= from);
+    if (to) allTasks = allTasks.filter(t => new Date(t.created) <= to);
+
+    const byBranch = {};
+    branches.forEach(b => byBranch[b] = { total: 0, new: 0, progress: 0, wait: 0, done: 0 });
+
+    allTasks.forEach(t => {
+        if (!byBranch[t.branch]) return;
+        byBranch[t.branch].total++;
+        byBranch[t.branch][t.status]++;
+    });
+
+    summaryByBranch.innerHTML = '';
+    branches.forEach(b => {
+        const r = byBranch[b];
+        summaryByBranch.innerHTML += `
+            <tr>
+                <td>${b}</td>
+                <td>${r.total}</td>
+                <td>${r.new}</td>
+                <td>${r.progress}</td>
+                <td>${r.wait}</td>
+                <td>${r.done}</td>
+            </tr>
+        `;
+    });
+
+    const byStatus = { new: 0, progress: 0, wait: 0, done: 0 };
+    allTasks.forEach(t => byStatus[t.status]++);
+
+    summaryByStatus.innerHTML = `
+        <tr><td>חדש</td><td>${byStatus.new}</td></tr>
+        <tr><td>בטיפול</td><td>${byStatus.progress}</td></tr>
+        <tr><td>ממתין</td><td>${byStatus.wait}</td></tr>
+        <tr><td>הושלם</td><td>${byStatus.done}</td></tr>
+    `;
+
+    const deletedSnap = await getDocs(deletedCol);
+    deletedTasks = deletedSnap.docs.map(d => d.data());
+
+    recycleTable.innerHTML = '';
+    deletedTasks.forEach(t => {
+        recycleTable.innerHTML += `
+            <tr>
+                <td>${t.branch}</td>
+                <td>${t.title}</td>
+                <td>${statusLabel(t.status)}</td>
+                <td>${t.deletedAt}</td>
+            </tr>
+        `;
+    });
+}
+
+/* --- טאבים --- */
+window.switchTab = function (tab) {
+    tabTasksBtn.classList.remove('active');
+    tabAddBtn.classList.remove('active');
+    tabNotificationsBtn.classList.remove('active');
+
+    tasksCard.style.display = 'none';
+    addTaskCard.style.display = 'none';
+    notificationsCard.style.display = 'none';
+
+    if (tab === 'tasks') {
+        tabTasksBtn.classList.add('active');
+        tasksCard.style.display = 'block';
+    }
+    if (tab === 'add') {
+        tabAddBtn.classList.add('active');
+        addTaskCard.style.display = 'block';
+    }
+    if (tab === 'notifications') {
+        tabNotificationsBtn.classList.add('active');
+        notificationsCard.style.display = 'block';
+    }
+};
+
+/* --- אוטו־לוגין --- */
+window.onload = function () {
+    let savedUser = null;
+
+    try {
+        savedUser =
+            localStorage.getItem('mishimi_logged_user') ||
+            sessionStorage.getItem('mishimi_logged_user');
+
+        if (savedUser) {
+            savedUser = JSON.parse(savedUser);
+
+            const exists = users.find(u =>
+                u.username === savedUser.username &&
+                u.password === savedUser.password
+            );
+
+            if (!exists) {
+                localStorage.removeItem('mishimi_logged_user');
+                sessionStorage.removeItem('mishimi_logged_user');
+                savedUser = null;
+            }
+        }
+    } catch {
+        localStorage.removeItem('mishimi_logged_user');
+        sessionStorage.removeItem('mishimi_logged_user');
+        savedUser = null;
+    }
+
+    if (savedUser) {
+        currentUser = savedUser;
+        showApp();
+    }
+};
+</script>
